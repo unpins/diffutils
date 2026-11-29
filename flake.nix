@@ -17,7 +17,7 @@
   # diff instead — see `inproc` below. Windows additionally has no fork, which
   # the same patch covers, and its `coreutils` build-input is overridden to the
   # native one (coreutils-x86_64-w64-mingw32 dies in gnulib lib/savewd.c on
-  # waitpid; it is a build-time presence only, since PR_PROGRAM is bare `pr`).
+  # waitpid; configure only probes it for PR_PROGRAM, which is pinned below).
   #
   # The residual Windows cost vs cosmo is `diff -r` mangling non-ASCII filenames
   # through msvcrt readdir; that is the accepted trade for a native PE. See
@@ -43,10 +43,33 @@
       # without one (Windows) diff's stdout is captured to a temp file and it
       # runs in this process.
       entryDiff = ulib.multicallEntrySym { name = "diffutils"; program = "diff"; };
-      inproc = drv: drv.overrideAttrs (old: {
+      # `diff -l` pipes its output through `pr`. On Linux and macOS the binary
+      # carries coreutils' pr as a hidden program (multicall.hiddenModules) and
+      # pr-inprocess.patch runs it in the forked child where upstream execs
+      # one. Windows has neither fork nor a coreutils build: `-l` reports
+      # "pagination not supported on this host", upstream's answer when no pr
+      # exists.
+      entryPr = ulib.multicallEntrySym { name = "coreutils"; program = "pr"; };
+      prBuild = pkgs: (pkgs.pkgsStatic.coreutils.override {
+        singleBinary = false;
+        aclSupport = false;
+        attrSupport = false;
+        selinuxSupport = false;
+        gmpSupport = false;
+        withOpenssl = false;
+      }).overrideAttrs (old: {
+        # Same as the coreutils package: no stdbuf, real gnulib locks.
+        configureFlags = (old.configureFlags or [ ]) ++ [
+          "utils_cv_stdbuf_supported=no"
+          "gl_cv_have_weak=no"
+        ];
+        doCheck = false;
+      });
+      inproc = { windows }: drv: drv.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [
           ./diffutils-inprocess.patch
           ./man-no-help2man.patch
+          ./pr-inprocess.patch
         ];
 
         # Recompile the three affected objects AFTER the ordinary build, not
@@ -62,6 +85,10 @@
           make -C src diff.o   CPPFLAGS="$CPPFLAGS -DUNPIN_MULTICALL"
           make -C src diff3.o  CPPFLAGS="$CPPFLAGS -DUNPIN_MULTICALL -DUNPIN_ENTRY_DIFF=${entryDiff}"
           make -C src sdiff.o  CPPFLAGS="$CPPFLAGS -DUNPIN_MULTICALL -DUNPIN_ENTRY_DIFF=${entryDiff}"
+        '' + (if windows then "" else ''
+          rm -f src/util.o
+          make -C src util.o   CPPFLAGS="$CPPFLAGS -DUNPIN_ENTRY_PR=${entryPr}"
+        '') + ''
           # …and date the linked programs past them, or `make install` sees the
           # fresher objects and relinks — with the entry symbol still undefined,
           # since only the fold defines it. The install output is discarded by
@@ -83,18 +110,14 @@
           touch man/*.1
         '';
 
-        # `diff -l` (--paginate) shells out to `pr`. nixpkgs bakes the absolute
-        # ${coreutils}/bin/pr via PR_PROGRAM — a /nix/store runtime-closure leak
-        # (against the no-store-at-runtime rule). Drop that flag and pin the
-        # configure CACHE var to bare `pr`: diffutils' AC_PATH_PROG re-resolves
-        # a *relative* PR_PROGRAM against PATH (re-baking a store path), so
-        # `PR_PROGRAM=pr` alone does NOT stick — `ac_cv_path_PR_PROGRAM=pr`
-        # short-circuits the probe → `#define PR_PROGRAM "pr"`, looked up on
-        # PATH at runtime.
+        # nixpkgs passes PR_PROGRAM=${coreutils}/bin/pr, a store path. The
+        # configure CACHE var short-circuits AC_PATH_PROG, which would
+        # re-resolve a bare name against PATH: `pr` names the hidden program
+        # in messages, empty switches `-l` off.
         configureFlags =
           (builtins.filter (f: builtins.substring 0 11 f != "PR_PROGRAM=")
             (old.configureFlags or [ ]))
-          ++ [ "ac_cv_path_PR_PROGRAM=pr" ];
+          ++ [ "ac_cv_path_PR_PROGRAM=${if windows then "" else "pr"}" ];
       });
     in
     ulib.mkStandaloneFlake {
@@ -110,16 +133,21 @@
         # The `.exe` on the engine too, so Windows self-folds like the rest
         # instead of carrying its own hand-rolled fold.
         windows = true;
+        hiddenModules = pkgs: [{
+          package = "coreutils";
+          build = prBuild pkgs;
+          programs = [{ name = "pr"; }];
+        }];
       };
 
       # coreutils is overridden to the native build one on every platform: it is
-      # an unused build-input now (PR_PROGRAM is bare `pr`), and
-      # pkgsStatic.coreutils drags pkgsStatic.gmp-with-cxx, whose configure
-      # rejects the static build-clang on the Mac builder (and is pointless to
-      # build on linux). The check runs diffutils' own tests/ only: gnulib's
-      # multi-threaded and getopt tests break under musl-static threads in
-      # the sandbox. darwin-native stays off until checked on the Mac.
-      build = pkgs: inproc
+      # an unused build-input (PR_PROGRAM is pinned; pr comes from prBuild), and
+      # the default pkgsStatic.coreutils drags pkgsStatic.gmp-with-cxx, whose
+      # configure rejects the static build-clang on the Mac builder. The check
+      # runs diffutils' own tests/ only: gnulib's multi-threaded and getopt
+      # tests break under musl-static threads in the sandbox. darwin-native
+      # stays off until checked on the Mac.
+      build = pkgs: inproc { windows = false; }
         ((pkgs.pkgsStatic.diffutils.override { coreutils = pkgs.buildPackages.coreutils; })
           .overrideAttrs (_: {
             doCheck = pkgs.stdenv.hostPlatform.isLinux
@@ -153,7 +181,7 @@
       # (diff3.c's execvp sits under HAVE_WORKING_FORK). Those calls are in the upstream
       # branch the ordinary build compiles and the fold discards — the objects it
       # keeps are the UNPIN_MULTICALL recompiles, which have no execvp at all.
-      windowsBuild = pkgs: inproc
+      windowsBuild = pkgs: inproc { windows = true; }
         (((ulib.mingwStaticCross pkgs).diffutils.override { coreutils = pkgs.coreutils; })
           .overrideAttrs (old: {
             NIX_CFLAGS_COMPILE = (old.NIX_CFLAGS_COMPILE or "")
