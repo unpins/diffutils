@@ -54,5 +54,6 @@ The [Releases](https://github.com/unpins/diffutils/releases) page has standalone
 ## Build notes
 
 - **Windows:** `diff3` and `sdiff` normally `popen` an external `diff`; with no `fork` they call the folded `diff` in-process instead, so no external `diff` is needed. One residual limitation: the C runtime lists directory entries in the system's ANSI code page, so a file whose name it cannot represent comes back as `?` and `diff -r` reports `No such file or directory` for that one file — the rest of the tree still compares.
+- **`diff -l`:** pages its output through `pr`, and the binary carries coreutils' `pr` for it on Linux and macOS, so no `pr` on the system is used or needed. On Windows `-l` answers `pagination not supported on this host`.
 - **Tests:** diffutils' own test suite runs on native Linux builds (0 failures under static-musl) and is skipped on cross targets the build host can't execute. gnulib's library tests are left out: its multi-threaded and getopt tests fail under static musl in the build sandbox.
 

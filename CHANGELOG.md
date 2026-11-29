@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `diff -l` (`--paginate`) uses the `pr` inside this binary on Linux and
+  macOS. It used to look for a `pr` program on the system and failed without
+  one. On Windows `-l` now says pagination is not supported, instead of
+  looking for a `pr` there.
+
 ### Changed
 
 - diffutils' own test suite now runs on every native Linux build (30 tests
