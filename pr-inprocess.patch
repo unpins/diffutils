@@ -1,0 +1,35 @@
+--- a/src/util.c
++++ b/src/util.c
+@@ -54,6 +54,9 @@
+ #endif
+ 
+ char const pr_program[] = PR_PROGRAM;
++#ifdef UNPIN_ENTRY_PR
++extern int UNPIN_ENTRY_PR (int, char **, char **);
++#endif
+ 
+ /* Queue up one-line messages to be printed at the end,
+    when -l is specified.  Each message is recorded with a 'struct msg'.  */
+@@ -846,8 +849,22 @@
+ 	      close (pipes[0]);
+ 	    }
+ 
++#ifdef UNPIN_ENTRY_PR
++	  /* The multicall binary carries coreutils' pr: run it here, in the
++	     child, as execv would -- caught signals back to the default.  exit,
++	     not _exit: pr flushes its stdout at exit.  */
++	  for (int s = 1; s < NSIG; s++)
++	    {
++	      struct sigaction sa;
++	      if (sigaction (s, nullptr, &sa) == 0
++		  && sa.sa_handler != SIG_DFL && sa.sa_handler != SIG_IGN)
++		signal (s, SIG_DFL);
++	    }
++	  exit (UNPIN_ENTRY_PR (3, (char **) argv, nullptr));
++#else
+ 	  execv (pr_program, (char **) argv);
+ 	  _exit (errno == ENOENT ? 127 : 126);
++#endif
+ 	}
+       else
+ 	{
