@@ -123,6 +123,7 @@
     ulib.mkStandaloneFlake {
       inherit self;
       name = "diffutils";
+      license = "GPL-3.0-or-later";
       smoke = [ "--unpin-program=diff" "--version" ];
       smokePattern = "diff \\(GNU diffutils\\)";
 
